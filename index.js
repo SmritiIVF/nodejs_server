@@ -7,6 +7,7 @@ const authRoutes = require('./routers/auth.routes.js');
 const consultationRoutes = require('./routers/consultation.routes.js');
 const slotRoutes = require('./routers/slot.routes.js');
 const seedAdminUser = require('./utils/seedAdmin.js');
+const { startCrmRetryLoop } = require('./utils/crmLeadSync.js');
 dotenv.config();
 
 
@@ -40,5 +41,6 @@ app.use('/api/slots', slotRoutes);
 app.listen(PORT, async () => {
   await connectDB();
   await seedAdminUser();
+  startCrmRetryLoop();
   console.log(`Server is running on port ${PORT}`);
 });

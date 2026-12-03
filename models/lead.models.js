@@ -58,6 +58,19 @@ const LeadSchema = new mongoose.Schema(
         default: null,
       },
     },
+
+    // Smriti CRM sync tracking (utils/crmLeadSync.js)
+    crm: {
+      syncStatus: {
+        type: String,
+        enum: ["pending", "sent", "failed", "skipped"],
+        default: "pending",
+      },
+      attempts: { type: Number, default: 0 },
+      httpStatus: { type: Number, default: null },
+      lastSyncAt: { type: Date, default: null },
+      lastError: { type: String, default: null },
+    },
   },
   {
     timestamps: true,
