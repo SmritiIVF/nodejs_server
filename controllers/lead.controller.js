@@ -1,5 +1,6 @@
 const axios = require("axios");
 const Lead = require("../models/lead.models");
+const { syncLeadToCrm } = require("../utils/crmLeadSync");
 
 function normalizePhone(phone) {
   return String(phone).replace(/\s+/g, "").trim();
@@ -12,6 +13,55 @@ function buildNeoDovePayload({ name, mobile, city_name }) {
     email: "",
     city_name: city_name || "",
   };
+}
+
+async function pushToNeoDove(leadId, { name, mobile, city_name }) {
+  const endpoint = process.env.NEODOVE_ENDPOINT;
+  if (!endpoint) {
+    await Lead.updateOne(
+      { _id: leadId },
+      {
+        $set: {
+          "neodove.syncStatus": "failed",
+          "neodove.lastError": "NEODOVE_ENDPOINT_URL not set",
+          "neodove.lastSyncAt": new Date(),
+        },
+      }
+    );
+    return;
+  }
+  const payload = buildNeoDovePayload({ name, mobile, city_name });
+  try {
+    const resp = await axios.post(endpoint, payload, {
+      headers: { "Content-Type": "application/json" },
+      timeout: 15000,
+    });
+    await Lead.updateOne(
+      { _id: leadId },
+      {
+        $set: {
+          "neodove.syncStatus": "sent",
+          "neodove.lastResponse": resp.data,
+          "neodove.lastError": null,
+          "neodove.lastSyncAt": new Date(),
+        },
+      }
+    );
+  } catch (e) {
+    await Lead.updateOne(
+      { _id: leadId },
+      {
+        $set: {
+          "neodove.syncStatus": "failed",
+          "neodove.lastError": e?.response?.data
+            ? JSON.stringify(e.response.data)
+            : e.message,
+          "neodove.lastResponse": e?.response?.data || null,
+          "neodove.lastSyncAt": new Date(),
+        },
+      }
+    );
+  }
 }
 
 async function createLead(req, res) {
@@ -31,6 +81,7 @@ async function createLead(req, res) {
       city_name: city_name || null,
       source: source || "website",
       "neodove.syncStatus": "pending",
+      "crm.syncStatus": "pending",
     });
 
     // 3) Respond to frontend immediately
@@ -40,60 +91,11 @@ async function createLead(req, res) {
       message: "Lead created",
     });
 
-    // 4) Push to NeoDove
-    const endpoint = process.env.NEODOVE_ENDPOINT;
-    if (!endpoint) {
-      await Lead.updateOne(
-        { _id: lead._id },
-        {
-          $set: {
-            "neodove.syncStatus": "failed",
-            "neodove.lastError": "NEODOVE_ENDPOINT_URL not set",
-            "neodove.lastSyncAt": new Date(),
-          },
-        }
-      );
-      return;
-    }
-
-    const payload = buildNeoDovePayload({
-      name,
-      mobile: normalizedMobile,
-      city_name,
-    });
-
-    try {
-      const resp = await axios.post(endpoint, payload, {
-        headers: { "Content-Type": "application/json" },
-        timeout: 15000,
-      });
-
-      await Lead.updateOne(
-        { _id: lead._id },
-        {
-          $set: {
-            "neodove.syncStatus": "sent",
-            "neodove.lastResponse": resp.data,
-            "neodove.lastError": null,
-            "neodove.lastSyncAt": new Date(),
-          },
-        }
-      );
-    } catch (e) {
-      await Lead.updateOne(
-        { _id: lead._id },
-        {
-          $set: {
-            "neodove.syncStatus": "failed",
-            "neodove.lastError": e?.response?.data
-              ? JSON.stringify(e.response.data)
-              : e.message,
-            "neodove.lastResponse": e?.response?.data || null,
-            "neodove.lastSyncAt": new Date(),
-          },
-        }
-      );
-    }
+    // 4) Send to NeoDove and to the Smriti CRM side by side (both after the visitor has their answer).
+    await Promise.allSettled([
+      pushToNeoDove(lead._id, { name, mobile: normalizedMobile, city_name }),
+      syncLeadToCrm(lead),
+    ]);
   } catch (err) {
     return res.status(500).json({ error: "Server error", details: err.message });
   }
@@ -130,7 +132,7 @@ async function getLeadDashboard(req, res) {
 
     let latestLeadsQuery = Lead.find()
       .sort({ createdAt: -1 })
-      .select("name mobile city_name source neodove.syncStatus createdAt");
+      .select("name mobile city_name source neodove.syncStatus crm.syncStatus createdAt");
 
     if (hasPagination) {
       latestLeadsQuery = latestLeadsQuery.skip(skip).limit(limit);
