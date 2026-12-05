@@ -1,0 +1,27 @@
+# CI for the website's lead server: install exactly the locked packages and check every file parses.
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    name: Install and syntax check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - name: Every JavaScript file parses
+        run: |
+          set -euo pipefail
+          git ls-files '*.js' | while read -r f; do node --check "$f"; done
+          echo "OK: $(git ls-files '*.js' | wc -l) files"
+      - name: The deploy script is valid shell
+        run: bash -n deploy/release.sh

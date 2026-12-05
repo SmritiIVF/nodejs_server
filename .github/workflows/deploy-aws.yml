@@ -1,0 +1,90 @@
+# Deploy the website's lead server to the AWS application server after CI is green on main (W-115), or by hand
+# (Actions → "Deploy to AWS" → Run workflow). Automatic deploys run only when the repository variable
+# AWS_DEPLOY_ENABLED is "true".
+#
+# No AWS keys in GitHub: GitHub's short-lived token signs in to the role smriti-website-api-github-deploy, which
+# accepts only the main branch of this repository and may only upload this release and run commands on the
+# application server (CRM repo: deploy/aws/website-api-deploy-role.yaml). Settings stay on the server.
+#
+# Steps: package the commit → upload to releases/website-api/ → deploy/release.sh on the server (build, switch,
+# check, roll back if it does not answer) → delete older releases of this server from S3.
+name: Deploy to AWS
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-aws
+  cancel-in-progress: false
+
+env:
+  AWS_DEFAULT_REGION: ap-south-1
+  ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::539073534061:role/smriti-website-api-github-deploy' }}
+  INSTANCE: ${{ vars.AWS_APP_INSTANCE_ID || 'i-01ede33c0c8233e74' }}
+  BUCKET: ${{ vars.AWS_RELEASE_BUCKET || 'smriti-crm-539073534061' }}
+
+jobs:
+  deploy:
+    name: Deploy the lead server
+    if: >-
+      github.ref == 'refs/heads/main' && (
+        github.event_name == 'workflow_dispatch' ||
+        (vars.AWS_DEPLOY_ENABLED == 'true' &&
+         github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Sign in to AWS (short-lived, main branch only)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.ROLE }}
+          aws-region: ap-south-1
+
+      - name: Package and upload the release
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz -o release.tar.gz "$SHA"
+          aws s3 cp --only-show-errors release.tar.gz "s3://${BUCKET}/releases/website-api/${SHA}.tar.gz"
+
+      - name: Deploy on the application server
+        run: |
+          set -euo pipefail
+          CMD="set -u; t=\$(mktemp -d); aws s3 cp --only-show-errors s3://${BUCKET}/releases/website-api/${SHA}.tar.gz \$t/r.tgz && tar -xzf \$t/r.tgz -C \$t deploy/release.sh && bash \$t/deploy/release.sh ${SHA}; rc=\$?; rm -rf \$t; exit \$rc"
+          ID="$(aws ssm send-command --instance-ids "$INSTANCE" --document-name AWS-RunShellScript \
+                 --comment "website lead server ${SHA:0:12}" --timeout-seconds 900 \
+                 --parameters "$(jq -cn --arg c "$CMD" '{commands: [$c], executionTimeout: ["900"]}')" \
+                 --query Command.CommandId --output text)"
+          echo "Command $ID"
+          for i in $(seq 1 180); do
+            sleep 5
+            ST="$(aws ssm get-command-invocation --command-id "$ID" --instance-id "$INSTANCE" --query Status --output text 2>/dev/null || echo Pending)"
+            case "$ST" in Pending|InProgress|Delayed) continue ;; esac
+            break
+          done
+          aws ssm get-command-invocation --command-id "$ID" --instance-id "$INSTANCE" --query StandardOutputContent --output text || true
+          aws ssm get-command-invocation --command-id "$ID" --instance-id "$INSTANCE" --query StandardErrorContent --output text || true
+          echo "Status: $ST"
+          [ "$ST" = "Success" ]
+
+      - name: Keep only this release in S3
+        run: |
+          set -euo pipefail
+          aws s3api list-objects-v2 --bucket "$BUCKET" --prefix releases/website-api/ --query 'Contents[].Key' --output text |
+            tr '\t' '\n' | grep -v -e '^None$' -e "^releases/website-api/${SHA}.tar.gz$" | while read -r key; do
+              [ -n "$key" ] && aws s3 rm --only-show-errors "s3://${BUCKET}/${key}" && echo "removed ${key}"
+            done || true
