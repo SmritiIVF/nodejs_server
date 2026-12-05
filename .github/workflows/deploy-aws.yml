@@ -2,9 +2,10 @@
 # (Actions → "Deploy to AWS" → Run workflow). Automatic deploys run only when the repository variable
 # AWS_DEPLOY_ENABLED is "true".
 #
-# No AWS keys in GitHub: GitHub's short-lived token signs in to the role smriti-website-api-github-deploy, which
-# accepts only the main branch of this repository and may only upload this release and run commands on the
-# application server (CRM repo: deploy/aws/website-api-deploy-role.yaml). Settings stay on the server.
+# No AWS keys in GitHub: GitHub's short-lived token signs in to the CRM's deploy role smriti-crm-github-deploy (the
+# same application server), whose trust rule accepts the main branch of the CRM repository and of this repository
+# (CRM repo: deploy/aws/template.yaml, GitHubDeployRole). It uploads under releases/website-api/ and runs
+# deploy/release.sh on the application server. Settings stay on the server.
 #
 # Steps: package the commit → upload to releases/website-api/ → deploy/release.sh on the server (build, switch,
 # check, roll back if it does not answer) → delete older releases of this server from S3.
@@ -27,7 +28,7 @@ concurrency:
 
 env:
   AWS_DEFAULT_REGION: ap-south-1
-  ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::539073534061:role/smriti-website-api-github-deploy' }}
+  ROLE: ${{ vars.AWS_DEPLOY_ROLE_ARN || 'arn:aws:iam::539073534061:role/smriti-crm-github-deploy' }}
   INSTANCE: ${{ vars.AWS_APP_INSTANCE_ID || 'i-01ede33c0c8233e74' }}
   BUCKET: ${{ vars.AWS_RELEASE_BUCKET || 'smriti-crm-539073534061' }}
 
